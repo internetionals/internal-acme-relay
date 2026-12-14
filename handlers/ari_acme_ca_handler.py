@@ -1,5 +1,8 @@
 """acme2certifier's acme_ca_handler, plus ARI "replaces" towards the upstream CA.
 
+Also removes every TXT record it provisioned, including two values on one
+name (a wildcard and its base name), which the stock handler leaves behind.
+
 When an internal client orders a certificate for exactly the same set of
 identifiers as a certificate this server obtained before (and that has not
 expired yet), the upstream newOrder carries that certificate's ARI ID in the
@@ -83,8 +86,33 @@ def _identifier_objects(identifiers: FrozenSet[Identifier]):
     ]
 
 
+class DNSRecordList(dict):
+    """dns_record_dic replacement that keeps every TXT value per name.
+
+    The base handler stores provisioned records as dns_record_dic[fqdn] = value
+    and removes them by iterating items(). A wildcard order for example.com
+    and *.example.com provisions two values on the same name; with a plain
+    dict the first one would never be removed.
+    """
+
+    def __setitem__(self, key, value):
+        values = self.get(key)
+        if values is None:
+            values = []
+            super().__setitem__(key, values)
+        if value not in values:
+            values.append(value)
+
+    def items(self):
+        return [(key, value) for key, values in super().items() for value in values]
+
+
 class CAhandler(_BaseCAhandler):
     """acme_ca_handler that marks repeat orders as ARI replacements."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.dns_record_dic = DNSRecordList()
 
     def _ari_candidates(self):
         """Certificates in the local database that have not expired yet."""

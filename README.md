@@ -4,7 +4,8 @@ internal-acme-relay
 An ACME server for the internal network that hands out publicly trusted
 certificates. Internal clients (certbot, acme.sh, lego, Caddy, Traefik,
 cert-manager, ...) talk ordinary ACME to it and prove control of their hostname
-with `http-01` (or `tls-alpn-01`) *on the internal network*. The server then
+*on the internal network*, with `http-01`, `tls-alpn-01` or `dns-01` in the
+internal DNS view. The server then
 obtains the real certificate from Let's Encrypt with `DNS-01`, writing the TXT
 record into a separate, delegated DNS zone. Internal hosts never need to be
 reachable from the internet, and the client's private key never leaves it.
@@ -52,6 +53,9 @@ _acme-challenge.app.corp.example.com.  CNAME  app.corp.example.com.example-acme.
 That CNAME is also the outer limit of what this server can obtain: if it is
 compromised, it can only get certificates for names pointing into its zone.
 Narrow it down further with `allowed_domainlist` (see below).
+
+A wildcard certificate for `*.corp.example.com` is validated on the base name,
+so it needs the CNAME for `_acme-challenge.corp.example.com`.
 
 Setup
 -----
@@ -103,17 +107,41 @@ docker volume rm internal-acme-relay_tls-state
 Restrictions
 ------------
 
-| What                  | Where                          | Default                  |
-|-----------------------|--------------------------------|--------------------------|
-| Allowed hostnames     | `[Order] allowed_domainlist`   | anything with the CNAME  |
-| Client subnets        | `config/nginx-allowlist.conf`  | `0.0.0.0/0` and `::/0`   |
-| Wildcard certificates | `wildcard_certificate_disable` | refused                  |
-| Challenge types       | `[Challenge] *_support`        | `http-01`, `tls-alpn-01` |
+| What                  | Where                          | Default                            |
+|-----------------------|--------------------------------|------------------------------------|
+| Allowed hostnames     | `[Order] allowed_domainlist`   | anything with the CNAME            |
+| Client subnets        | `config/nginx-allowlist.conf`  | `0.0.0.0/0` and `::/0`             |
+| Wildcard certificates | `wildcard_certificate_disable` | allowed (`dns-01` only)            |
+| Challenge types       | `[Challenge] *_support`        | `http-01`, `tls-alpn-01`, `dns-01` |
 
-`dns-01` is disabled for internal clients on purpose: with the delegation,
-`_acme-challenge.<host>` points into the delegated zone, which internal clients
-cannot write to. And anyone who can write internal DNS could otherwise obtain
-certificates.
+`allowed_domainlist: ["*.corp.example.com"]` matches every name below
+`corp.example.com` at any depth, wildcards included, but not
+`corp.example.com` itself: list that separately if needed.
+
+Internal dns-01 (split-horizon DNS)
+-----------------------------------
+
+Internal clients can also validate with `dns-01`, which is the only way to get
+a wildcard certificate. This needs split-horizon DNS for the internal names:
+
+| View     | `_acme-challenge.<host>`                       | Written by                     |
+|----------|------------------------------------------------|--------------------------------|
+| Internal | TXT, on the internal authoritative DNS server  | the internal ACME client       |
+| External | CNAME to `<host>.<ALIAS_ZONE>`                 | once, when adding the hostname |
+
+- The internal view must **not** contain that CNAME: a CNAME cannot coexist
+  with the client's TXT record at the same name.
+- The client's DNS credentials are its authorization. Restrict each key to its
+  own `_acme-challenge` names (a BIND/Knot `update-policy` per TSIG key,
+  PowerDNS per-record API rights, or one acme-dns account per host). A key for
+  the whole internal zone lets its holder get certificates for every name in it.
+- Set `dns_server_list` in `acme_srv.cfg` to the internal authoritative servers,
+  so validation does not hit a cache that still remembers the record as
+  missing.
+
+The trust model is the same as for `http-01`: whoever controls a name in the
+internal network, through its A record or its TXT record, can get a
+certificate for it.
 
 Things to know
 --------------

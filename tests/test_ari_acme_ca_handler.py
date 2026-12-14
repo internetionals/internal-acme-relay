@@ -218,3 +218,33 @@ def test_order_new_without_ari_support_is_plain(handler, dbstore):
     client = FakeClient(renewal_info=False)
     assert handler._order_new(client, make_csr_pem(["app.example"])) == "plain-order"
     assert client.posted == []
+
+
+def test_dns_records_with_two_values_on_one_name_are_all_removed(handler):
+    # example.com + *.example.com: both authorizations use _acme-challenge.example.com
+    handler.dns_record_dic["_acme-challenge.example.com"] = "value-base"
+    handler.dns_record_dic["_acme-challenge.example.com"] = "value-wildcard"
+    handler.dns_record_dic["_acme-challenge.other.example"] = "value-other"
+    handler.dns_record_dic["_acme-challenge.example.com"] = "value-base"  # duplicate
+
+    assert sorted(handler.dns_record_dic.items()) == [
+        ("_acme-challenge.example.com", "value-base"),
+        ("_acme-challenge.example.com", "value-wildcard"),
+        ("_acme-challenge.other.example", "value-other"),
+    ]
+
+
+def test_deprovision_runs_rm_for_every_value(handler, monkeypatch):
+    handler.dns_update_script = "/opt/dns-alias/dns_alias.sh"
+    handler.acme_sh_script = "/opt/acmesh/acme.sh"
+    handler.dns_record_dic["_acme-challenge.example.com"] = "value-base"
+    handler.dns_record_dic["_acme-challenge.example.com"] = "value-wildcard"
+    commands = []
+    monkeypatch.setattr(handler, "_shell_exec", lambda cmd, env=None: commands.append(cmd) or 0)
+
+    handler._dns_challenge_deprovision()
+
+    assert len(commands) == 2
+    assert all("dns_alias_rm _acme-challenge.example.com" in c for c in commands)
+    assert any(c.endswith(" value-base") for c in commands)
+    assert any(c.endswith(" value-wildcard") for c in commands)
