@@ -1,0 +1,4 @@
+.env
+dns-credentials.env
+.venv/
+__pycache__/

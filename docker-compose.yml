@@ -1,0 +1,66 @@
+# Internal ACME server (acme2certifier) that validates internal clients with
+# http-01 and obtains the real certificate from Let's Encrypt via DNS-01 on a
+# delegated zone. See README.md.
+
+name: internal-acme-relay
+
+services:
+  acme2certifier:
+    image: docker.io/grindsa/acme2certifier:${A2C_VERSION:-0.47.2}-nginx
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      ACME_SRV_DB_HANDLER: wsgi
+      TZ: ${TZ:-UTC}
+      # Read by scripts/dns_alias.sh (acme2certifier passes its environment on
+      # to the DNS script, so secrets stay out of acme_srv.cfg).
+      ALIAS_ZONE: ${ALIAS_ZONE:?set ALIAS_ZONE in .env}
+      ALIAS_DNS_PLUGIN: ${ALIAS_DNS_PLUGIN:-dns_cf}
+      ACME_DNSAPI_DIR: /opt/acmesh/dnsapi
+      LE_WORKING_DIR: /var/www/acme2certifier/volume/acmehome
+      LE_CONFIG_HOME: /var/www/acme2certifier/volume/acmehome
+    env_file:
+      - path: dns-credentials.env
+        required: true
+    volumes:
+      - a2c-data:/var/www/acme2certifier/volume
+      - ./config/acme_srv.cfg:/var/www/acme2certifier/volume/acme_srv.cfg:ro
+      - ./config/nginx-allowlist.conf:/etc/nginx/conf.d/allowlist.conf:ro
+      - ./scripts/dns_alias.sh:/opt/dns-alias/dns_alias.sh:ro
+      - ./handlers/ari_acme_ca_handler.py:/opt/a2c-handlers/ari_acme_ca_handler.py:ro
+      # acme.sh is only sourced for its DNS plugins, never run.
+      - type: image
+        source: docker.io/neilpang/acme.sh:${ACMESH_VERSION:-3.1.8}
+        target: /opt/acmesh
+        image:
+          subpath: acmebin
+
+  # Obtains and renews the TLS certificate of acme2certifier itself, with the
+  # same delegated zone. Reloads nginx in the acme2certifier container through
+  # the shared PID namespace. First issuance: scripts/bootstrap-tls.sh.
+  tls:
+    image: docker.io/neilpang/acme.sh:${ACMESH_VERSION:-3.1.8}
+    restart: unless-stopped
+    command: daemon
+    pid: "service:acme2certifier"
+    depends_on:
+      - acme2certifier
+    environment:
+      AUTO_UPGRADE: "0"
+      ACME_SERVER_NAME: ${ACME_SERVER_NAME:?set ACME_SERVER_NAME in .env}
+      ALIAS_ZONE: ${ALIAS_ZONE}
+      ALIAS_DNS_PLUGIN: ${ALIAS_DNS_PLUGIN:-dns_cf}
+      UPSTREAM_CA: ${UPSTREAM_CA:-letsencrypt_test}
+      ACCOUNT_EMAIL: ${ACCOUNT_EMAIL:-}
+    env_file:
+      - path: dns-credentials.env
+        required: true
+    volumes:
+      - tls-state:/acme.sh
+      - a2c-data:/a2c
+
+volumes:
+  a2c-data:
+  tls-state:
